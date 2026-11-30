@@ -35,3 +35,12 @@ Open http://localhost:1880/ui.
 | Settings + legacy import | `server/src/settings.js` |
 | OS integration | `server/src/system/` |
 | Dashboard tabs | `web/src/tabs/` |
+
+
+## License
+
+TILTpi is released under the [MIT License](LICENSE).
+
+## Trademarks
+
+"Tilt", "Tilt Hydrometer", "Tilt Pi", "TILTpi" and the Tilt logo are trademarks of Baron Brew Equipment, LLC. The MIT License covers the source code only and does not grant permission to use these names or logos. If you distribute a modified version, please give it a different name.
