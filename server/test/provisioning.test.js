@@ -26,3 +26,19 @@ test('peekCloudLogSetup reads the Timezone/Locale SETUP.html adds, without delet
   assert.ok(fs.existsSync(file));
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('importWifi records problems in the log file, which survives a restart', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { importWifi } = await import('../src/system/provisioning.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiltpi-wifi-'));
+  const logFile = path.join(dir, 'provisioning.log');
+  assert.equal(await importWifi(dir, { logFile }), false); // no file: nothing to do, nothing logged
+  assert.equal(fs.existsSync(logFile), false);
+  fs.writeFileSync(path.join(dir, 'wpa_supplicant.conf'), 'country=US\nnetwork={\n}\n');
+  assert.equal(await importWifi(dir, { logFile }), false);
+  assert.match(fs.readFileSync(logFile, 'utf8'), /^\d{4}-\d\d-\d\dT.*Z \[wifi\] wpa_supplicant.conf has no ssid; leaving it in place\n$/);
+  assert.ok(fs.existsSync(path.join(dir, 'wpa_supplicant.conf')));
+  fs.rmSync(dir, { recursive: true, force: true });
+});

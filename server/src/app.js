@@ -125,7 +125,8 @@ export class TiltPiApp extends EventEmitter {
     this.rangeBoost.start();
     this.picos.start();
     this.usb.start().catch((e) => console.warn('[usb]', e.message));
-    importWifi(this.config.bootDir).catch((e) => console.warn('[wifi]', e.message));
+    importWifi(this.config.bootDir, { logFile: path.join(this.config.dataDir, 'provisioning.log') })
+      .catch((e) => console.warn('[wifi]', e.message));
     // SETUP.html's time zone/locale are applied before any reading is timestamped or formatted.
     const setup = peekCloudLogSetup(this.config.bootDir);
     await this.#applyTimezone(setup.Timezone);

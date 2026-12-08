@@ -21,13 +21,38 @@ export function parseWpaSupplicant(text) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Logs to the console and, when logFile is given, appends to it. Raspberry Pi OS keeps the journal
+ * in RAM only, so without the file a first-boot WiFi problem leaves no trace after a restart.
+ */
+function makeLog(logFile) {
+  return (level, message, detail = '') => {
+    const line = `[wifi] ${message}${detail ? ` ${detail}` : ''}`;
+    (level === 'warn' ? console.warn : console.log)(line);
+    if (!logFile) return;
+    try {
+      fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`);
+    } catch {
+      // logging must never stop the import
+    }
+  };
+}
+
+/**
  * wpa_supplicant.conf on the boot partition → a saved NetworkManager WiFi profile; file removed on
  * success. Legacy called `raspi-config nonint do_wifi_ssid_passphrase`, which on NetworkManager
  * systems runs `nmcli device wifi connect` — that fails if NM isn't up yet or hasn't scanned the
  * network seconds after boot, and was never retried. A saved profile autoconnects whenever the
  * network appears.
+ *
+ * On a first boot the profile was saved but WiFi did not connect until the next boot (the journal
+ * from that boot was gone). NetworkManager stops autoconnecting a profile for 5 minutes after a few
+ * failures, so the profile retries forever and the import keeps bringing it up for a while.
  */
-export async function importWifi(bootDir, { attempts = 12, retryMs = 10000 } = {}) {
+export async function importWifi(
+  bootDir,
+  { attempts = 12, retryMs = 10000, connectAttempts = 20, connectRetryMs = 30000, logFile } = {},
+) {
+  const log = makeLog(logFile);
   const file = path.join(bootDir, 'wpa_supplicant.conf');
   let text;
   try {
@@ -37,9 +62,10 @@ export async function importWifi(bootDir, { attempts = 12, retryMs = 10000 } = {
   }
   const { country, ssid, psk } = parseWpaSupplicant(text);
   if (!ssid) {
-    console.warn('[wifi] wpa_supplicant.conf has no ssid; leaving it in place');
+    log('warn', 'wpa_supplicant.conf has no ssid; leaving it in place');
     return false;
   }
+  log('info', `importing network "${ssid}"`);
 
   // Pi OS keeps WiFi rfkill-blocked until a regulatory country is set. SETUP.html always writes
   // country=GB, so only use it when the Pi has no country yet (our images set one).
@@ -58,18 +84,44 @@ export async function importWifi(bootDir, { attempts = 12, retryMs = 10000 } = {
     const r = await run('nmcli', [
       'connection', 'add', 'type', 'wifi', 'con-name', name, 'ssid', ssid,
       ...security, 'connection.autoconnect', 'yes',
+      // 0 = never give up autoconnecting (NetworkManager's default blocks it after 4 failures).
+      'connection.autoconnect-retries', '0',
     ], { sudo: true });
     if (r.code === 0) {
-      console.log(`[wifi] saved network "${ssid}"`);
+      log('info', `saved network "${ssid}"`);
       await run('rm', [file], { sudo: true });
-      // Connect now if it's in range; otherwise NetworkManager connects when it appears.
-      const up = await run('nmcli', ['connection', 'up', name], { sudo: true, timeoutMs: 45000 });
-      if (up.code !== 0) console.warn(`[wifi] "${ssid}" not connected yet:`, up.stderr.trim());
+      await connectWifi(name, ssid, { connectAttempts, connectRetryMs, log });
       return true;
     }
-    console.warn(`[wifi] saving network failed (attempt ${i}/${attempts}):`, r.stderr.trim());
+    log('warn', `saving network failed (attempt ${i}/${attempts}):`, r.stderr.trim());
     if (i < attempts) await sleep(retryMs);
   }
+  return false;
+}
+
+/**
+ * Brings the saved profile up, retrying while it isn't active (out of range, NetworkManager or
+ * the WiFi chip still starting). NetworkManager also keeps autoconnecting it after this gives up.
+ */
+async function connectWifi(name, ssid, { connectAttempts, connectRetryMs, log }) {
+  for (let i = 1; i <= connectAttempts; i++) {
+    const state = await run('nmcli', ['-g', 'GENERAL.STATE', 'connection', 'show', name], { sudo: true });
+    if (state.stdout.trim() === 'activated') {
+      log('info', `"${ssid}" connected`);
+      return true;
+    }
+    const up = await run('nmcli', ['connection', 'up', name], { sudo: true, timeoutMs: 45000 });
+    if (up.code === 0) {
+      log('info', `"${ssid}" connected`);
+      return true;
+    }
+    const radio = await run('nmcli', ['-t', '-f', 'WIFI-HW,WIFI', 'radio'], { sudo: true });
+    const device = await run('nmcli', ['-t', '-f', 'DEVICE,STATE', 'device'], { sudo: true });
+    log('warn', `"${ssid}" not connected yet (attempt ${i}/${connectAttempts}):`,
+      `${up.stderr.trim()} | radio ${radio.stdout.trim()} | ${device.stdout.trim().replace(/\n/g, ' ')}`);
+    if (i < connectAttempts) await sleep(connectRetryMs);
+  }
+  log('warn', `"${ssid}" still not connected; NetworkManager keeps trying in the background`);
   return false;
 }
 
