@@ -20,6 +20,11 @@ USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
 
 if [ -f /usr/share/wayland-sessions/rpd-labwc.desktop ]; then
   as_root apt-get install -y --no-install-recommends python3-tk || echo "WARN: could not install python3-tk"
+  # Raspberry Pi OS trixie ships no browser (browser-choice offers one at first login, and
+  # rpi-chromium-mods no longer pulls in chromium), so install it for the kiosk. Bookworm-era
+  # archives may only have the older package name.
+  as_root apt-get install -y chromium || as_root apt-get install -y chromium-browser ||
+    echo "WARN: could not install Chromium"
   AUTOSTART="$USER_HOME/.config/labwc/autostart"
   mkdir -p "$(dirname "$AUTOSTART")"
   touch "$AUTOSTART"

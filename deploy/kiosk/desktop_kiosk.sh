@@ -20,12 +20,18 @@ if [ "$MODE" = auto ]; then
   echo "Detected Total RAM: ${TOTAL_RAM}MB -> $MODE"
 fi
 
+BROWSER=$(command -v chromium || command -v chromium-browser)
+if [ "$MODE" = chromium ] && [ -z "$BROWSER" ]; then
+  # Show the dashboard anyway rather than an empty desktop.
+  echo "Chromium is not installed -> tkinter"
+  MODE=tkinter
+fi
+
 if [ "$MODE" = tkinter ]; then
   exec python3 "$DIR/../../dashboard/tiltpi_dashboard.py"
 fi
 
 rm -f ~/.config/chromium/SingletonLock ~/.config/chromium/SingletonCookie
-BROWSER=$(command -v chromium || command -v chromium-browser)
 exec "$BROWSER" --ozone-platform=wayland --force-device-scale-factor="$ZOOM" --kiosk --no-first-run \
   --noerrdialogs --hide-scrollbars --disable-infobars --password-store=basic \
   --allow-file-access-from-files "file://$DIR/tiltpi.html"
