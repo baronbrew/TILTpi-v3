@@ -190,17 +190,22 @@ differences — everything else should be identical. `legacy/flow.json` is the s
 - `wpa_supplicant.conf`: ssid/psk lines → `raspi-config nonint do_wifi_ssid_passphrase`; file
   removed on success. *Port change:* on Trixie that raspi-config call is `nmcli device wifi connect`,
   which fails if NetworkManager hasn't started/scanned yet right after boot, and legacy never
-  retried. The port instead saves a NetworkManager profile `tiltpi-<ssid>` (autoconnect, retried
-  for ~2 min while NM starts), deletes the file, then tries `nmcli connection up`. *Port addition:* its `country=XX` line (SETUP.html always writes `GB`) is
+  retried. The port instead saves a NetworkManager profile `tiltpi-<ssid>` (autoconnect with
+  `autoconnect-retries=0`, i.e. never blocked after failures; saving is retried for ~2 min while NM
+  starts), deletes the file, then brings it up with `nmcli connection up` every 30 s for up to
+  10 min until it is active. Each step is also appended to `<dataDir>/provisioning.log`, since the
+  journal is RAM-only on Raspberry Pi OS. *Port addition:* its `country=XX` line (SETUP.html always writes `GB`) is
   applied with `do_wifi_country` only when the Pi has no WiFi country yet; Trixie keeps WiFi
   blocked until one is set. The images ship SETUP.html, logo.png and `mdl/` on the boot partition.
 - `cloud_log_<color>.json` (`{"Color","Comment"(email),"Beer":[name,true]}`): processed once the
   first Tilt is displayed after boot: default cloud URL, comment = email, cloud+local logging on,
   15 min intervals, beer name, post now, log reset; after 60 s comment = dashboard IP link and post
   again. File removed. *Port change (requested):* instead of the fixed 60 s, the email post waits
-  for an IPv4 address (polled every 2 s, max 5 min), and the dashboard-link post waits for that
-  post's reply to set the cloud sheet id in Beer[1] (max 60 s; skipped with no email), then uses the
-  IP read at that moment (legacy-port used the one seen 10 s after startup).
+  for an IPv4 address (polled every 2 s, not link-local, no time limit: WiFi can take minutes on a
+  first boot), and the dashboard-link post waits for that post's reply to set the cloud sheet id in
+  Beer[1] (no time limit; skipped with no email), then uses the IP read at that moment (legacy-port
+  used the one seen 10 s after startup). Until the reply, the email stays the comment, so a failed
+  email post is retried with each cloud post instead of being replaced by the link.
   *Port addition:* SETUP.html now builds this file with `JSON.stringify` (quotes in names no longer
   break it) and adds the browser's `Timezone` (IANA name) and `Locale`. At startup, before Bluetooth
   scanning begins, the app applies `Timezone` with `timedatectl` and to its own process, so the

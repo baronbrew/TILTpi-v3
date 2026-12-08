@@ -21,21 +21,13 @@ import { normalizeLocale, temperatureUnitFor } from './locale.js';
 import { MdnsWatchdog, CHECK_MS as MDNS_CHECK_MS } from './system/mdns.js';
 import { currentVersion, checkLatestRelease, startUpdate } from './system/updater.js';
 
-// Cloud provisioning (SETUP.html) waits for these instead of legacy's fixed 60 s before "Send IP Addr".
+// Cloud provisioning (SETUP.html) waits for the network and then for the cloud sheet instead of
+// legacy's fixed 60 s before "Send IP Addr". Neither wait has a time limit: a post without a
+// network is lost, and the link post must not replace an email the cloud hasn't confirmed.
 const WAIT_POLL_MS = 2000;
-const WAIT_FOR_IP_MS = 5 * 60000; // network up (has an IPv4 address)
-const WAIT_FOR_REGISTRATION_MS = 60000; // first post's reply assigned the cloud sheet
+const WAIT_NOTICE_MS = 5 * 60000; // log once that provisioning is still waiting
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** Polls `check` until it returns truthy or `timeoutMs` passes; returns the last result. */
-async function waitFor(check, timeoutMs, pollMs = WAIT_POLL_MS) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const v = await check();
-    if (v || Date.now() >= end) return v;
-    await sleep(pollMs);
-  }
-}
 
 async function dryRunCloudFetch(url, { body }) {
   console.log(`[dry-run] POST ${url} ${body}`);
@@ -54,10 +46,16 @@ async function dryRunCloudFetch(url, { body }) {
 }
 
 export class TiltPiApp extends EventEmitter {
-  /** @param {typeof import('./config.js').config} config @param {{scanner?:any}} [opts] */
-  constructor(config, { scanner } = {}) {
+  /**
+   * @param {typeof import('./config.js').config} config
+   * @param {{scanner?:any, getIpv4?:()=>Promise<string>, waitPollMs?:number}} [opts]
+   *   getIpv4/waitPollMs: for tests of the provisioning waits.
+   */
+  constructor(config, { scanner, getIpv4 = sys.getIpv4, waitPollMs = WAIT_POLL_MS } = {}) {
     super();
     this.config = config;
+    this.getIpv4 = getIpv4;
+    this.waitPollMs = waitPollMs;
     this.settings = new Settings(config.dataDir);
     this.readings = new ReadingStore();
     this.smoother = new Smoother();
@@ -150,6 +148,7 @@ export class TiltPiApp extends EventEmitter {
   }
 
   stop() {
+    this.stopped = true; // ends provisioning waits
     for (const t of this.timers) clearInterval(t);
     this.scanner?.stop();
     this.snapshot.stop();
@@ -239,32 +238,33 @@ export class TiltPiApp extends EventEmitter {
       });
       this.settings.setTilt(color, { Beer: Array.isArray(file.Beer) ? file.Beer : ['Untitled', true] });
       this.local.reset();
-      this.#sendSetupPosts(color, file.Comment ?? '').catch((e) => console.warn('[provisioning]', e.message));
+      this.sendSetupPosts(color, file.Comment ?? '').catch((e) => console.warn('[provisioning]', e.message));
     }
   }
 
   /**
    * "Set Up Tilt Pi" + "Send IP Addr": post the email (the cloud script creates the log and emails
    * it), then post the dashboard link (emailed too). Legacy posted at once and sent the link after a
-   * fixed 60 s; here each post waits for what it needs instead.
+   * fixed 60 s; here each post waits for what it needs instead, however long that takes.
    */
-  async #sendSetupPosts(color, email) {
+  async sendSetupPosts(color, email) {
     const rt = this.settings.runtime(color);
     const hasIp = async () => {
-      const ip = await sys.getIpv4();
+      const ip = await this.getIpv4();
       return /^\d+\.\d+\.\d+\.\d+$/.test(ip) && !/^(127|169\.254)\./.test(ip) ? ip : '';
     };
-    // 1. Network up, so the email post isn't lost to a WiFi connection that's still coming up.
-    if (!(await waitFor(hasIp, WAIT_FOR_IP_MS))) console.warn('[provisioning] no IP address yet; posting anyway');
+    // 1. Network up (WiFi from wpa_supplicant.conf can take minutes on a first boot): a post sent
+    //    before that fails, and its email would only go out with a later post.
+    if (!(await this.#waitFor(hasIp, `${color}: waiting for a network connection`))) return;
     rt.comment = email;
     rt.lastpost = 0;
     // 2. The reply to that post sets the cloud sheet id (Beer[1]); the link post must carry it or
-    //    the script would start a second log. No email → no sheet to wait for (legacy didn't either).
+    //    the script would start a second log, and it would replace the email in the comment. Until
+    //    then the email stays the comment, so each cloud post (every logging interval) retries it.
+    //    No email → no sheet to wait for (legacy didn't either).
     if (email) {
       const registered = () => this.settings.tilt(color).Beer?.[1] !== true;
-      if (!(await waitFor(registered, WAIT_FOR_REGISTRATION_MS))) {
-        console.warn('[provisioning] cloud log not confirmed yet; sending dashboard link anyway');
-      }
+      if (!(await this.#waitFor(registered, `${color}: waiting for the cloud to confirm the log`))) return;
     }
     // 3. Dashboard link from the current address (not the one seen at startup).
     await this.refreshLinks();
@@ -287,8 +287,26 @@ export class TiltPiApp extends EventEmitter {
     this.#setUi({ systemTime: await sys.systemTimeText() });
   }
 
+  /**
+   * Polls `check` until it is truthy, with no time limit; logs once if it takes a while. Returns
+   * false only if the app was stopped meanwhile.
+   */
+  async #waitFor(check, waitingText) {
+    const started = Date.now();
+    let noticed = false;
+    for (;;) {
+      if (this.stopped) return false;
+      if (await check()) return true;
+      if (!noticed && Date.now() - started >= WAIT_NOTICE_MS) {
+        noticed = true;
+        console.warn(`[provisioning] ${waitingText} (still waiting)`);
+      }
+      await sleep(this.waitPollMs);
+    }
+  }
+
   async refreshLinks() {
-    const ip = await sys.getIpv4();
+    const ip = await this.getIpv4();
     this.#setUi({
       ipLink: 'http://' + ip + ':1880/ui',
       hostnameLink: 'http://' + sys.getHostname() + '.local:1880/ui',
