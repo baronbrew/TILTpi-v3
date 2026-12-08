@@ -1,7 +1,7 @@
 #!/bin/bash
 # Configure the local display for this OS flavor. Idempotent.
 #  - Desktop (labwc session present): ~/.config/labwc/autostart → desktop_kiosk.sh
-#    (Tkinter on <=600 MB RAM, else Chromium)
+#    (Tkinter on <=600 MB RAM, else Chromium); ~/.config/labwc/rc.xml hides the mouse pointer
 #  - Lite: console autologin on tty1 → launch_kiosk.sh (Tkinter on <=600 MB RAM, else Chromium)
 # Run as pi (uses sudo), or as root with TILTPI_USER=<user> (the image build: sudo as a normal
 # user doesn't work under the armhf emulator there, so root does it all and chowns the user's files).
@@ -30,6 +30,32 @@ if [ -f /usr/share/wayland-sessions/rpd-labwc.desktop ]; then
   touch "$AUTOSTART"
   sed -i "/$MARK/d" "$AUTOSTART"
   echo "$DIR/desktop_kiosk.sh & $MARK" >> "$AUTOSTART"
+  # Mouse pointer: unclutter is X-only, so have labwc move it to the bottom-right corner and hide
+  # it when the dashboard window opens; it comes back only if a mouse is moved. The session runs
+  # labwc -m (merge), so this file adds to /etc/xdg/labwc/rc.xml. The Control Centre may write
+  # its own settings here too, so only our marked block is replaced.
+  RC="$USER_HOME/.config/labwc/rc.xml"
+  [ -f "$RC" ] || printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+    '<openbox_config xmlns="http://openbox.org/3.4/rc">' '</openbox_config>' > "$RC"
+  sed -i '/<!-- tiltpi-kiosk start -->/,/<!-- tiltpi-kiosk end -->/d' "$RC"
+  BLOCK=$(mktemp)
+  cat > "$BLOCK" <<'EOF'
+  <!-- tiltpi-kiosk start -->
+  <windowRules>
+    <windowRule identifier="chromium*">
+      <action name="WarpCursor" to="output" x="-1" y="-1" />
+      <action name="HideCursor" />
+    </windowRule>
+    <windowRule identifier="tiltpi_dashboard*">
+      <action name="WarpCursor" to="output" x="-1" y="-1" />
+      <action name="HideCursor" />
+    </windowRule>
+  </windowRules>
+  <!-- tiltpi-kiosk end -->
+EOF
+  awk 'FNR == NR { b = b $0 "\n"; next } /<\/(openbox|labwc)_config>/ { printf "%s", b } { print }' \
+    "$BLOCK" "$RC" > "$RC.tmp" && cat "$RC.tmp" > "$RC"
+  rm -f "$BLOCK" "$RC.tmp"
   OWNED=("$USER_HOME/.config/labwc")
   as_root raspi-config nonint do_boot_behaviour B4 || echo "WARN: could not set desktop autologin"
   MSG="Desktop kiosk configured."
