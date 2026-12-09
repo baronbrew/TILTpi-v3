@@ -190,11 +190,17 @@ differences — everything else should be identical. `legacy/flow.json` is the s
 - `wpa_supplicant.conf`: ssid/psk lines → `raspi-config nonint do_wifi_ssid_passphrase`; file
   removed on success. *Port change:* on Trixie that raspi-config call is `nmcli device wifi connect`,
   which fails if NetworkManager hasn't started/scanned yet right after boot, and legacy never
-  retried. The port instead saves a NetworkManager profile `tiltpi-<ssid>` (autoconnect with
-  `autoconnect-retries=0`, i.e. never blocked after failures; saving is retried for ~2 min while NM
-  starts), deletes the file, then brings it up with `nmcli connection up` every 30 s for up to
-  10 min until it is active. Each step is also appended to `<dataDir>/provisioning.log`, since the
-  journal is RAM-only on Raspberry Pi OS. *Port addition:* its `country=XX` line (SETUP.html always writes `GB`) is
+  retried. The port instead writes a NetworkManager keyfile `tiltpi-<ssid>` (autoconnect with
+  `autoconnect-retries=0`) and loads it with `nmcli connection load`, so the password is never on a
+  command line (sudo logs those to the journal); saving is retried for ~2 min while NM starts. It
+  deletes the file and leaves connecting to NM's autoconnect: `nmcli connection up` is not used,
+  since on a slow first boot it cancelled the autoconnect mid-handshake, NM then asked nmcli for a
+  new password, got none and blocked autoconnect until a reboot. NM does the same on its own when
+  association is rejected early in boot (seen on a Pi 3 B+: status 16 from the WiFi chip, cause
+  not reported), showing a password dialog on the desktop. So when NM asks for the
+  (saved) password, or the profile is not active after 3 min, NM's state and recent journal are
+  logged and NM is restarted (clearing the block), up to 10 min. Each step is also appended (and flushed) to `<dataDir>/provisioning.log`,
+  since the journal is RAM-only on Raspberry Pi OS. *Port addition:* its `country=XX` line (SETUP.html always writes `GB`) is
   applied with `do_wifi_country` only when the Pi has no WiFi country yet; Trixie keeps WiFi
   blocked until one is set. The images ship SETUP.html, logo.png and `mdl/` on the boot partition.
 - `cloud_log_<color>.json` (`{"Color","Comment"(email),"Beer":[name,true]}`): processed once the
