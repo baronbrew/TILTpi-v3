@@ -56,7 +56,33 @@ EOF
   awk 'FNR == NR { b = b $0 "\n"; next } /<\/(openbox|labwc)_config>/ { printf "%s", b } { print }' \
     "$BLOCK" "$RC" > "$RC.tmp" && cat "$RC.tmp" > "$RC"
   rm -f "$BLOCK" "$RC.tmp"
-  OWNED=("$USER_HOME/.config/labwc")
+  # Desktop background, seen when the dashboard is closed (Alt+F4): the Tilt Pi logo centred on the
+  # dashboard toolbar's grey. "fit" scales the 16:9 picture to the screen; any border left is the
+  # same grey. pcmanfm reads desktop-items-<monitor>.conf; start from the system defaults.
+  PCMANFM="$USER_HOME/.config/pcmanfm/default"
+  mkdir -p "$PCMANFM"
+  for SRC in /etc/xdg/pcmanfm/default/desktop-items-*.conf; do
+    [ -f "$SRC" ] || continue
+    CONF="$PCMANFM/$(basename "$SRC")"
+    [ -f "$CONF" ] || cp "$SRC" "$CONF"
+    for KV in "wallpaper=$DIR/tiltpi-wallpaper.png" wallpaper_mode=fit wallpaper_common=1 \
+      'desktop_bg=#666666666666' 'desktop_shadow=#666666666666' 'desktop_fg=#ffffffffffff'; do
+      KEY="${KV%%=*}"
+      if grep -q "^$KEY=" "$CONF"; then sed -i "s|^$KEY=.*|$KV|" "$CONF"; else echo "$KV" >> "$CONF"; fi
+    done
+  done
+  # "Active desktop" off (Control Centre → Desktop): swaybg draws only the background above instead
+  # of pcmanfm drawing a desktop with icons, which on 1 GB Pis brought a taskbar warning that
+  # "Drawing the desktop is using large amounts of memory". common_bg: one background
+  # (desktop-items-0.conf) on every monitor. Both live in [ui], as in the system default file.
+  CONF="$PCMANFM/pcmanfm.conf"
+  [ -f "$CONF" ] || cp /etc/xdg/pcmanfm/default/pcmanfm.conf "$CONF" 2>/dev/null || touch "$CONF"
+  grep -q '^\[ui\]' "$CONF" || printf '\n[ui]\n' >> "$CONF"
+  for KV in use_swaybg=1 common_bg=1; do
+    KEY="${KV%%=*}"
+    if grep -q "^$KEY=" "$CONF"; then sed -i "s|^$KEY=.*|$KV|" "$CONF"; else sed -i "/^\[ui\]/a $KV" "$CONF"; fi
+  done
+  OWNED=("$USER_HOME/.config/labwc" "$USER_HOME/.config/pcmanfm")
   as_root raspi-config nonint do_boot_behaviour B4 || echo "WARN: could not set desktop autologin"
   MSG="Desktop kiosk configured."
 else
