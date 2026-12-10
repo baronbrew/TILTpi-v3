@@ -86,6 +86,18 @@ STYLES = {
         "pad": 9, "col_w": 300, "side_by_side": True,
     },
 }
+SCALED_KEYS = ("big", "h1", "h5", "colorbar", "pad", "bar")
+FEW_TILTS = 2      # with this many Tilts or fewer the cards are drawn larger...
+FEW_SCALE = 2.0    # ...at up to this scale, as far as the screen height allows,
+FEW_BIG = 1.4      # with the big readings this much larger again
+
+
+def scaled(style, factor):
+    """A copy of a layout style with every size multiplied by factor."""
+    out = dict(style)
+    for k in SCALED_KEYS:
+        out[k] = round(style.get(k, 10) * factor)
+    return out
 
 
 def clamp(x, lo, hi):
@@ -281,11 +293,12 @@ class TiltCard(tk.Frame):
         pre.grid(row=0, column=0, sticky="ew", padx=lpad)
         big = ValueWithUnit(f, self.f_big, self.f_unit, self.f_avg)
         big.grid(row=1, column=0, sticky="ew", padx=lpad)
-        bar = Bar(f)
+        bar = Bar(f, height=self.style.get("bar", 10))
         bar.grid(row=2, column=0, sticky="ew", pady=(3, 0))
         return f, pre, big, bar
 
     def update_data(self, d):
+        self.data = d
         display_color = d.get("displayColor") or [d.get("Color", "?")]
         base = str(display_color[0]).upper()
         swatch = COLOR_MAP.get(base, "#607d8b")
@@ -350,6 +363,8 @@ class Dashboard(tk.Tk):
         self.style = STYLES[layout]
 
         self.cards = {}  # mac -> TiltCard
+        self._scale = 1.0  # card scale in use (FEW_SCALE or less with few Tilts)
+        self._few = False  # showing FEW_TILTS or fewer (larger cards)
         self.queue = queue.Queue()
 
         self.f_title = tkfont.Font(family=FONT, size=-18)
@@ -383,11 +398,19 @@ class Dashboard(tk.Tk):
 
         self.empty = tk.Label(
             self.grid_frame,
-            text="Waiting for Tilt data…\n\nIs Node-RED running and a Tilt floating nearby?",
+            text="Waiting for Tilt data…\n\nIs the Tilt Pi server running and a Tilt floating nearby?",
             font=self.f_title, bg=PAGE_BG, fg=GROUP_TEXT, justify="center")
 
-        self.attributes("-fullscreen", fullscreen)
-        if not fullscreen:
+        if fullscreen:
+            # Start at the screen's size, then ask for fullscreen once the window is mapped as well:
+            # labwc (Xwayland, desktop image) ignores a fullscreen request made before the window
+            # appears, which left a tiny window sized to its contents.
+            self.geometry(f"{self.winfo_screenwidth()}x{self.winfo_screenheight()}+0+0")
+            self.attributes("-fullscreen", True)
+            self._mapped_once = False
+            self.bind("<Map>", self._on_first_map, add="+")
+        else:
+            self.attributes("-fullscreen", False)
             self.geometry("1280x720" if layout == "full" else "960x600")
         self.bind("<F11>", self.toggle_fullscreen)
         self.bind("<f>", self.toggle_fullscreen)
@@ -398,6 +421,15 @@ class Dashboard(tk.Tk):
         self.fetcher = Fetcher(url, interval, self.queue)
         self.fetcher.start()
         self.after(200, self._drain)
+
+    def _on_first_map(self, event):
+        if event.widget is not self or self._mapped_once:
+            return
+        self._mapped_once = True
+        # Re-send the request after the compositor has placed the window (twice: the first can
+        # still arrive before labwc has finished mapping it).
+        for ms in (100, 1000):
+            self.after(ms, lambda: self._fullscreen and self.attributes("-fullscreen", True))
 
     def toggle_fullscreen(self, _event=None):
         self._fullscreen = not self._fullscreen
@@ -442,11 +474,17 @@ class Dashboard(tk.Tk):
             return
         self.empty.place_forget()
 
+        # Few Tilts: larger cards. Rebuild every card when the size changes.
+        few = len(valid) <= FEW_TILTS
+        if few != self._few:
+            self._few = few
+            self._rebuild(FEW_SCALE if few else 1.0)
+
         for t in valid:
             key = t.get("mac") or t.get("Color")
             seen.add(key)
             if key not in self.cards:
-                self.cards[key] = TiltCard(self.grid_frame, self.style)
+                self.cards[key] = TiltCard(self.grid_frame, self._card_style())
             self.cards[key].update_data(t)
 
         for key in list(self.cards):
@@ -456,7 +494,36 @@ class Dashboard(tk.Tk):
 
         self._layout()
 
-    def _layout(self):
+    def _card_style(self):
+        style = scaled(self.style, self._scale)
+        if self._few:
+            style["big"] = round(style["big"] * FEW_BIG)
+        return style
+
+    def _rebuild(self, scale):
+        """Recreate the cards at a new scale, keeping the data they show."""
+        self._scale = scale
+        for key, card in list(self.cards.items()):
+            data = getattr(card, "data", None)
+            card.destroy()
+            self.cards[key] = TiltCard(self.grid_frame, self._card_style())
+            if data is not None:
+                self.cards[key].update_data(data)
+
+    def _fit_height(self):
+        """Large cards: shrink them if they are taller than the space below the toolbar."""
+        if self._scale <= 1.0 or not self.cards:
+            return
+        self.update_idletasks()
+        avail = self.grid_frame.winfo_height() - 12  # card pady
+        need = max(c.winfo_reqheight() for c in self.cards.values())
+        if avail > 50 and need > avail:
+            new = max(1.0, self._scale * avail / need * 0.98)
+            if new < self._scale - 0.01:
+                self._rebuild(new)
+                self._layout(fit=False)
+
+    def _layout(self, fit=True):
         keys = sorted(self.cards)
         width = max(self.grid_frame.winfo_width(), 1)
         # Fit as many columns as the width (and card count) allow, but never
@@ -469,9 +536,17 @@ class Dashboard(tk.Tk):
         for c in range(cols):
             self.grid_frame.columnconfigure(c, weight=1, uniform="cards")
 
+        # Large cards fill the height; their rows share the extra space.
+        large = self._scale > 1.0
+        self.grid_frame.rowconfigure(0, weight=1 if large else 0)
         for idx, key in enumerate(keys):
             r, c = divmod(idx, cols)
-            self.cards[key].grid(row=r, column=c, sticky="new", padx=6, pady=6)
+            card = self.cards[key]
+            card.grid(row=r, column=c, sticky="nsew" if large else "new", padx=6, pady=6)
+            for row in (3, 4):
+                card.rowconfigure(row, weight=1 if large else 0)
+        if fit:
+            self._fit_height()
 
     def _on_resize(self, event):
         if event.widget is self and self.cards:
