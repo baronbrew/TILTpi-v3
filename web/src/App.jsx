@@ -37,14 +37,22 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [color, setColor] = useSelectedColor(state?.options ?? []);
 
+  // popstate: Back/Forward between pages; hashchange: an address edited by hand.
   useEffect(() => {
-    const onHash = () => setTab(tabFromHash());
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    const onNav = () => setTab(tabFromHash());
+    window.addEventListener('popstate', onNav);
+    window.addEventListener('hashchange', onNav);
+    return () => {
+      window.removeEventListener('popstate', onNav);
+      window.removeEventListener('hashchange', onNav);
+    };
   }, []);
 
   const go = (i) => {
-    location.hash = '#/' + i;
+    // pushState, not location.hash: iOS Safari reloaded the whole page on a hash change when the
+    // page had been opened from a pasted or emailed address (not after a reload). pushState
+    // never loads a page; the #/n address, bookmarks and Back still work.
+    if (i !== tab) history.pushState(null, '', '#/' + i);
     setTab(i);
     setMenuOpen(false);
   };
