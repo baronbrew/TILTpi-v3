@@ -85,6 +85,10 @@ jobs:
           exit 1
 
       - uses: actions/checkout@v4
+        with:
+          # The checkout (with .git) goes into the image; don't leave this job's token in its
+          # .git/config: it expires with the job and GitHub then refuses the Pi's update fetches.
+          persist-credentials: false
 
       - name: Put this checkout into the image stage
         run: |

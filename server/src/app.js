@@ -19,13 +19,20 @@ import * as sys from './system/system.js';
 import { importWifi, takeCloudLogFiles, peekCloudLogSetup } from './system/provisioning.js';
 import { normalizeLocale, temperatureUnitFor } from './locale.js';
 import { MdnsWatchdog, CHECK_MS as MDNS_CHECK_MS } from './system/mdns.js';
-import { currentVersion, checkLatestRelease, startUpdate } from './system/updater.js';
+import {
+  currentVersion, checkLatestRelease, startUpdate, updateRunning, DEV_CODE, DEV_BRANCH, UPDATE_ACTIVE,
+  updateStatusFile, readUpdateStatus, writeUpdateStatus, updateStatusText, updateTarget, lastLogLine, compareVersions,
+} from './system/updater.js';
 
 // Cloud provisioning (SETUP.html) waits for the network and then for the cloud sheet instead of
 // legacy's fixed 60 s before "Send IP Addr". Neither wait has a time limit: a post without a
 // network is lost, and the link post must not replace an email the cloud hasn't confirmed.
 const WAIT_POLL_MS = 2000;
 const WAIT_NOTICE_MS = 5 * 60000; // log once that provisioning is still waiting
+
+const UPDATE_POLL_MS = 2000;
+// Polls in a row that find update.sh's unit gone while the status still says it is running.
+const UPDATE_LOST_POLLS = 3;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -56,6 +63,8 @@ export class TiltPiApp extends EventEmitter {
     this.config = config;
     this.getIpv4 = getIpv4;
     this.waitPollMs = waitPollMs;
+    this.updateFile = updateStatusFile(config.dataDir);
+    this.updateLostPolls = 0;
     this.settings = new Settings(config.dataDir);
     this.readings = new ReadingStore();
     this.smoother = new Smoother();
@@ -75,8 +84,9 @@ export class TiltPiApp extends EventEmitter {
       ipLink: '',
       hostnameLink: '',
       mdns: { ok: null, text: 'Not checked yet' },
-      version: currentVersion(config.appDir),
-      latest: { enabled: false, label: '', text: '' },
+      version: currentVersion(config.appDir, readUpdateStatus(this.updateFile)),
+      latest: { enabled: false, tag: '', label: '', text: '' },
+      update: { busy: false, text: '' }, // progress/result of the last "Update App" (updater.js)
     };
 
     this.picos = new PicoBooster({
@@ -133,6 +143,8 @@ export class TiltPiApp extends EventEmitter {
     this.#every(1000, () => this.tick());
     this.#every(60000, () => this.refreshSystemTime(), true);
     this.#every(86400000, () => this.refreshLatestRelease(), true);
+    this.#resumeUpdateStatus();
+    this.#every(UPDATE_POLL_MS, () => this.#pollUpdate());
     setTimeout(() => this.refreshLinks(), 10000).unref?.();
     if (!this.config.dryRun) {
       // Local name self-check (see system/mdns.js); first one after avahi has had time to start.
@@ -271,6 +283,63 @@ export class TiltPiApp extends EventEmitter {
     rt.comment = this.ui.ipLink || 'http://tiltpi.local:1880/ui';
     rt.lastpost = 0;
     console.log(`[provisioning] ${color}: setup email${email ? '' : ' (none)'} and dashboard link ${rt.comment} queued`);
+  }
+
+  // ------------------------------------------------------------------ app update
+  // deploy/update.sh reports progress in update-status.json; it is shown under "Update App".
+  // A successful update ends with update.sh restarting this service ("restarting"), so the next
+  // start marks it done.
+
+  async #runUpdate(kind, ref) {
+    const cur = readUpdateStatus(this.updateFile);
+    if (cur && UPDATE_ACTIVE.has(cur.state) && (await updateRunning())) {
+      return this.toast({ topic: 'Update', message: 'An update is already running.' });
+    }
+    let s = { state: 'starting', step: 'starting', kind, ref, commit: '' };
+    this.toast({ topic: 'Update', message: `Installing ${updateTarget(s)}. Tilt Pi will restart when finished.` });
+    s = writeUpdateStatus(this.updateFile, s);
+    this.#showUpdate(s);
+    if (this.config.dryRun) {
+      console.log(`[dry-run] update.sh ${kind} ${ref}`);
+      return this.#showUpdate(writeUpdateStatus(this.updateFile, { ...s, state: 'done', step: '', dryRun: true }));
+    }
+    const r = await startUpdate(this.config.appDir, { kind, ref, statusFile: this.updateFile });
+    if (r.code !== 0) {
+      console.warn('[update] could not start update.sh:', r.stderr.trim());
+      this.#showUpdate(writeUpdateStatus(this.updateFile, { ...s, state: 'failed' }));
+      this.toast({ topic: 'Update failed', message: r.stderr.trim() });
+    }
+    this.updateLostPolls = 0;
+  }
+
+  #resumeUpdateStatus() {
+    let s = readUpdateStatus(this.updateFile);
+    if (s?.state === 'restarting') {
+      s = writeUpdateStatus(this.updateFile, { ...s, state: 'done', step: '' });
+      console.log(`[update] now running ${updateTarget(s)}`);
+    }
+    this.#showUpdate(s);
+  }
+
+  async #pollUpdate() {
+    if (!this.ui.update.busy) return;
+    let s = readUpdateStatus(this.updateFile);
+    if (s && UPDATE_ACTIVE.has(s.state)) {
+      // update.sh always ends by writing "failed" or restarting us; if its unit is gone and we're
+      // still here, it was stopped (or the Pi lost power) part-way.
+      if (await updateRunning()) this.updateLostPolls = 0;
+      else if (++this.updateLostPolls >= UPDATE_LOST_POLLS) {
+        s = writeUpdateStatus(this.updateFile, { ...s, state: 'failed', step: s.step || 'starting' });
+      }
+    }
+    this.#showUpdate(s);
+  }
+
+  #showUpdate(s) {
+    const busy = !!s && UPDATE_ACTIVE.has(s.state);
+    const line = s?.state === 'failed' ? lastLogLine(path.join(this.config.dataDir, 'update.log')) : '';
+    if (s?.state === 'failed' && this.ui.update.busy) console.warn('[update]', updateStatusText(s, line));
+    this.#setUi({ update: { busy, text: updateStatusText(s, line) } });
   }
 
   // ------------------------------------------------------------------ UI state
@@ -532,16 +601,26 @@ export class TiltPiApp extends EventEmitter {
       this.settings.setGlobal({ IDbyMAC: !!value });
       this.readings.reset(); // legacy: temporary 5 s display timeout to rebuild the slots
     },
+    // Installs the latest published release (also the way back from the development version).
     async updateApp() {
-      this.toast({ topic: 'Update', message: 'Downloading update. Tilt Pi will restart when finished.' });
-      const r = await startUpdate(this.config.appDir);
-      if (r.code !== 0) this.toast({ topic: 'Update failed', message: r.stderr });
+      const latest = await checkLatestRelease(this.config.repo, this.ui.version);
+      this.#setUi({ latest });
+      if (!latest.tag) return this.toast({ topic: 'Update failed', message: latest.text });
+      const { version, dev } = this.ui.version;
+      if (!dev && version && compareVersions(version, latest.tag) > 0) {
+        // Not a downgrade by accident: Pis updated from main before a release was published.
+        return this.toast({ topic: 'Update', message: latest.text });
+      }
+      await this.#runUpdate('release', latest.tag);
     },
+    // Beta box: DEV_CODE installs the newest commit of DEV_BRANCH.
     async betaTest({ branch }) {
-      if (!branch) return;
-      this.toast({ topic: 'Update', message: `Installing branch "${branch}". Tilt Pi will restart when finished.` });
-      const r = await startUpdate(this.config.appDir, branch);
-      if (r.code !== 0) this.toast({ topic: 'Update failed', message: r.stderr });
+      const code = String(branch ?? '').trim().toLowerCase();
+      if (!code) return;
+      if (code !== DEV_CODE) {
+        return this.toast({ topic: 'Unknown code', message: `Enter "${DEV_CODE}" to test the newest development version.` });
+      }
+      await this.#runUpdate('dev', DEV_BRANCH);
     },
     async setHostname({ name }) {
       name = String(name ?? '').trim();

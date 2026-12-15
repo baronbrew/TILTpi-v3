@@ -131,7 +131,18 @@ differences — everything else should be identical. `legacy/flow.json` is the s
 - Filter by RSSI: slider −105…−35 + "Minimum RSSI in dBm".
 - Identify Tilt by MAC Address: switch.
 - App Admin: Update App, current version + notes, latest-release check (daily, GitHub API),
-  beta branch box. **CHANGED**: updates pull this repo instead of POSTing a flow.json to Node-RED.
+  beta branch box. **CHANGED**: updates pull this repo instead of POSTing a flow.json to Node-RED
+  (`server/src/system/updater.js`, `deploy/update.sh`, run in its own systemd unit `tiltpi-update`).
+  Update App installs the latest GitHub release's tag; the beta box only accepts `tiltpi-dev`,
+  which installs the newest commit of `main`. The installed version is matched against the
+  release *tag* (`server/package.json` `version` must equal the tag without its `v`), not the
+  release title; while on `tiltpi-dev` the release is offered as the way back, and Update App
+  won't move a Pi that is newer than the latest release back to it. *Port addition:* update.sh
+  writes its progress to `<dataDir>/update-status.json` (output in `update.log`), shown as
+  "Update Status" under the button: each step, done (marked when the restarted app starts) or
+  failed with the step and the last error line; a run whose unit vanished is marked failed.
+  Images built before the workflow set `persist-credentials: false` carry an expired build
+  token in `.git/config`; update.sh removes it before fetching.
 - Dashboard Link: IP link (`hostname -I`), hostname link, Reset Link to tiltpi, Set New Hostname
   (RFC1123 check; `raspi-config nonint do_hostname`; dialog "Restart Now / Restart Later").
 - Boost Range: enable switch (polls each ranger's `/tiltscan` every 2.5 s), add/remove hostname

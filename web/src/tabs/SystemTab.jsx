@@ -139,6 +139,7 @@ export default function SystemTab({ state, statics, send }) {
 
       <Group title="App Admin (Tilt Pi)" key="admin">
         <Button label="Update App" onClick={() => send('updateApp')} />
+        {ui.update?.text && <Text label="Update Status" value={ui.update.text} layout="col-center" />}
         <Text label={'Current Version: ' + ui.version.name} value={ui.version.notes} layout="col-center" />
         <Text label={ui.latest.label} value={ui.latest.text} layout={'col-center latest' + (ui.latest.enabled ? '' : ' disabled')} />
         <TextInput label='Beta Testing (enter "tiltpi-dev" to test)' value="" onCommit={(v) => send('betaTest', { branch: v })} />
