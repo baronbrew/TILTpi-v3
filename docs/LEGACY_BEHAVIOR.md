@@ -182,6 +182,19 @@ differences — everything else should be identical. `legacy/flow.json` is the s
   supported. **CHANGED** (screen): instead of `sed`-editing `~/xinitrc_chromium.sh` / LXDE autostart, the app
   writes `<data>/kiosk.conf` (`ZOOM`, `SCREEN_OFF`), read by `deploy/kiosk/` at session start.
 
+- *Port addition (requested):* Raspberry Pi Connect, at the top of the Raspberry Pi group, only on
+  64-bit images with `rpi-connect` installed (`server/src/system/connect.js`; the desktop image
+  installs it). Signed out: an "Auth Key" box (personal `rpuak_…` or organisation `rpoak_…` key from
+  connect.raspberrypi.com). Enter runs `loginctl enable-linger <user>` (so the user's services run
+  with no one signed in), `rpi-connect on` and `rpi-connect signin --auth-key=@<file>` (the key in
+  a private temp file in the user's home, deleted right after; never on a command line), then
+  waits up to 30 s for `rpi-connect status` to say `Signed in: yes`. rpi-connect is a systemd user
+  service, so the CLI runs as the app user with `XDG_RUNTIME_DIR=/run/user/<uid>` and that user's
+  session bus. Signed in: a light (green "Connected" when `Subscribed to events: yes`, red "Signed
+  in, but not connected" otherwise), a connect.raspberrypi.com link and "Sign Out of Raspberry Pi
+  Connect" (`rpi-connect signout`, then `rpi-connect off`). A failed sign-in keeps the box and
+  shows a red light with rpi-connect's last message. Status is re-read every 30 s.
+
 ## 9b. Local display (from the current Lite image, `~/launch_kiosk.sh`)
 - tty1 autologin → `.bash_profile` → `deploy/kiosk/launch_kiosk.sh`: ≤600 MB RAM → X + openbox +
   Tkinter `dashboard/tiltpi_dashboard.py` (reads `/macid/all`); otherwise X + openbox + Chromium kiosk

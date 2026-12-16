@@ -24,6 +24,9 @@ if [ "$(dpkg --print-architecture)" = armhf ]; then
   echo "Installed Node.js $VER (linux-armv6l)"
 else
   apt-get install -y --no-install-recommends nodejs npm
+  # Raspberry Pi Connect (System tab → Raspberry Pi; 64-bit only). Part of Raspberry Pi OS with
+  # desktop already; installed here so the image does not depend on that.
+  apt-get install -y rpi-connect
 fi
 node -v
 

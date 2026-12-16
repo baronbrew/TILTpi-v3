@@ -19,6 +19,7 @@ import * as sys from './system/system.js';
 import { importWifi, takeCloudLogFiles, peekCloudLogSetup } from './system/provisioning.js';
 import { normalizeLocale, temperatureUnitFor } from './locale.js';
 import { MdnsWatchdog, CHECK_MS as MDNS_CHECK_MS } from './system/mdns.js';
+import { RpiConnect, dryRunConnect, CHECK_MS as CONNECT_CHECK_MS } from './system/connect.js';
 import {
   currentVersion, checkLatestRelease, startUpdate, updateRunning, DEV_CODE, DEV_BRANCH, UPDATE_ACTIVE,
   updateStatusFile, readUpdateStatus, writeUpdateStatus, updateStatusText, updateTarget, lastLogLine, compareVersions,
@@ -95,6 +96,13 @@ export class TiltPiApp extends EventEmitter {
       onChange: () => this.emit('state'),
     });
     this.mdns = new MdnsWatchdog({ onStatus: (s) => this.#setUi({ mdns: s }) });
+    // Raspberry Pi Connect (64-bit images); a simulated rpi-connect in development.
+    this.connect = new RpiConnect({
+      onStatus: (s) => this.#setUi({ connect: s }),
+      user: config.user,
+      ...(config.dryRun ? { supported: true, exec: dryRunConnect() } : {}),
+    });
+    this.ui.connect = this.connect.status;
 
     this.cloud = new CloudLogger({
       settings: this.settings,
@@ -144,6 +152,9 @@ export class TiltPiApp extends EventEmitter {
     this.#every(60000, () => this.refreshSystemTime(), true);
     this.#every(86400000, () => this.refreshLatestRelease(), true);
     this.#resumeUpdateStatus();
+    if (this.connect.status.supported) {
+      this.#every(CONNECT_CHECK_MS, () => this.connect.refresh().catch((e) => console.warn('[connect]', e.message)), true);
+    }
     this.#every(UPDATE_POLL_MS, () => this.#pollUpdate());
     setTimeout(() => this.refreshLinks(), 10000).unref?.();
     if (!this.config.dryRun) {
@@ -647,6 +658,12 @@ export class TiltPiApp extends EventEmitter {
     async shutdown() {
       this.toast({ message: 'Shutting down...' });
       await sys.shutdown();
+    },
+    async connectSignIn({ key }) {
+      await this.connect.signIn(key);
+    },
+    async connectSignOut() {
+      await this.connect.signOut();
     },
     async btFix() {
       this.#btFixResult(await sys.btStabilityFix());

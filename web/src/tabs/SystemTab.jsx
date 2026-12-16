@@ -64,6 +64,39 @@ function PicoList({ picos, send }) {
   });
 }
 
+/**
+ * Raspberry Pi Connect (64-bit images, server/src/system/connect.js): an auth key box while
+ * signed out; once signed in, a green (connected) or red (not reaching Connect) light, a link to
+ * connect.raspberrypi.com and Sign Out.
+ */
+function ConnectControls({ connect, send }) {
+  if (!connect?.supported) return null;
+  if (connect.state === 'busy') {
+    return <Text label="Raspberry Pi Connect" value={<><span className="ranger-light unknown" />{connect.busyText}</>} layout="col-center" />;
+  }
+  if (connect.state === 'signedOut') {
+    return (
+      <>
+        <TextInput label="Raspberry Pi Connect Auth Key (paste, then Enter)" value=""
+          onCommit={(v) => v.trim() && send('connectSignIn', { key: v })} />
+        {connect.error && (
+          <Text value={<><span className="ranger-light fail" />{connect.error}</>} layout="col-center" />
+        )}
+      </>
+    );
+  }
+  const ok = connect.state === 'connected';
+  return (
+    <>
+      <Text label="Raspberry Pi Connect" layout="col-center"
+        value={<><span className={'ranger-light ' + (ok ? 'ok' : 'fail')} />{ok ? 'Connected' : 'Signed in, but not connected'}</>} />
+      <Text layout="col-center"
+        value={<a className="connect-link" href="https://connect.raspberrypi.com" target="_blank" rel="noopener noreferrer">connect.raspberrypi.com</a>} />
+      <Button label="Sign Out of Raspberry Pi Connect" onClick={() => send('connectSignOut')} />
+    </>
+  );
+}
+
 /** Range booster Tilt Pis, deletable like the calibration points (fixed height: 4 rows). */
 function RangerTable({ hosts, urls, status, onDelete }) {
   return (
@@ -169,6 +202,7 @@ export default function SystemTab({ state, statics, send }) {
       </div>
 
       <Group title="Raspberry Pi" key="pi">
+        <ConnectControls connect={ui.connect} send={send} />
         <Dropdown label="Screen Auto Off" placeholder="Select Time Out" options={SCREEN_TIMEOUTS}
           value={g.screenTimeout} onChange={(v) => send('setScreenTimeout', { value: v })} />
         <Slider label="Screen Zoom" min={0.5} max={3} step={0.1} value={g.screenZoom}
