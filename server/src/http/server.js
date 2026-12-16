@@ -4,6 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { listTimezones, currentTimezone } from '../system/system.js';
@@ -48,10 +49,15 @@ export function createServer(app, config) {
   });
 
   // ---- dashboard
-  ex.use('/ui', express.static(config.webDir, { index: 'index.html' }));
+  // index.html is never cached (it names the current build's files), so a reload after an
+  // update always gets the new dashboard. The hashed files under assets/ can be cached.
+  const noCacheIndex = (res, file) => {
+    if (path.basename(file) === 'index.html') res.set('Cache-Control', 'no-cache');
+  };
+  ex.use('/ui', express.static(config.webDir, { index: 'index.html', setHeaders: noCacheIndex }));
   ex.get(/^\/ui(\/.*)?$/, (_req, res) => {
     const index = path.join(config.webDir, 'index.html');
-    if (fs.existsSync(index)) res.sendFile(index);
+    if (fs.existsSync(index)) res.sendFile(index, { headers: { 'Cache-Control': 'no-cache' } });
     else res.status(503).send('Dashboard not built. Run "npm run build" in web/.');
   });
   ex.get('/', (_req, res) => res.redirect('/ui/'));
@@ -63,11 +69,24 @@ export function createServer(app, config) {
   });
 
   const server = http.createServer(ex);
-  attachWebSocket(server, app);
+  attachWebSocket(server, app, () => buildId(config.webDir));
   return server;
 }
 
-function attachWebSocket(server, app) {
+/**
+ * Identifies the dashboard build: a hash of index.html, which Vite rewrites with new file names
+ * on every build. Open pages reload when it changes (web/src/connection.js), e.g. the kiosk
+ * screen after Update App, which would otherwise keep running the old dashboard.
+ */
+export function buildId(webDir) {
+  try {
+    return crypto.createHash('sha1').update(fs.readFileSync(path.join(webDir, 'index.html'))).digest('hex').slice(0, 12);
+  } catch {
+    return '';
+  }
+}
+
+function attachWebSocket(server, app, getBuildId) {
   const wss = new WebSocketServer({ server, path: '/ws' });
   const broadcast = (msg) => {
     const text = JSON.stringify(msg);
@@ -86,7 +105,7 @@ function attachWebSocket(server, app) {
   app.on('beerUpdated', (color) => broadcast({ type: 'beerUpdated', color }));
 
   wss.on('connection', (ws) => {
-    ws.send(JSON.stringify({ type: 'static', timezones: listTimezones(), timezone: currentTimezone() }));
+    ws.send(JSON.stringify({ type: 'static', timezones: listTimezones(), timezone: currentTimezone(), build: getBuildId() }));
     ws.send(JSON.stringify({ type: 'state', state: app.state() }));
     ws.on('message', async (data) => {
       let msg;

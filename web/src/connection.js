@@ -13,6 +13,7 @@ export function useTiltPi() {
     let closed = false;
     let retry = 500;
     let timer;
+    let build = null; // dashboard build this page was loaded with (server/src/http/server.js)
     const connect = () => {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${location.host}/ws`);
@@ -24,7 +25,17 @@ export function useTiltPi() {
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'state') setState(msg.state);
-        else if (msg.type === 'static') setStatics({ timezones: msg.timezones, timezone: msg.timezone });
+        else if (msg.type === 'static') {
+          // After an update the server serves a new dashboard: reload to get it, instead of
+          // running the old one (the kiosk screen stays open across updates).
+          if (msg.build && build && msg.build !== build) {
+            closed = true;
+            location.reload();
+            return;
+          }
+          if (msg.build) build = msg.build;
+          setStatics({ timezones: msg.timezones, timezone: msg.timezone });
+        }
         else if (msg.type === 'toast') {
           const id = ++toastId.current;
           setToasts((t) => [...t, { id, ...msg.toast }]);
