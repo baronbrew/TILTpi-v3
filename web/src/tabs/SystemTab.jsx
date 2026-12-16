@@ -1,6 +1,8 @@
 // "System" tab.
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Masonry, Group, Dropdown, Button, TextInput, Text, Switch, Numeric, Slider } from '../widgets.jsx';
+import { DialogBox } from '../Toasts.jsx';
 
 // Date format choices (cards + log.csv). Labels show a sample, formatted by this browser.
 const SAMPLE_DATE = new Date(2026, 10, 22, 13, 44, 38);
@@ -64,12 +66,46 @@ function PicoList({ picos, send }) {
   });
 }
 
+const CONNECT_URL = 'https://connect.raspberrypi.com';
+const CONNECT_DOCS_URL = 'https://www.raspberrypi.com/documentation/services/connect.html#introduction';
+const ext = (href, text) => <a href={href} target="_blank" rel="noopener noreferrer">{text}</a>;
+
+/** "More information..." dialog of the Raspberry Pi Connect group. */
+function ConnectInfo({ onClose }) {
+  return (
+    <DialogBox title="Raspberry Pi Connect" onOk={onClose} className="connect-info">
+      <p>
+        Raspberry Pi Connect lets you reach this Tilt Pi's screen and terminal from a web browser
+        anywhere, without being on the same WiFi network. It's a free service from Raspberry Pi.
+      </p>
+      <p>To connect:</p>
+      <ol>
+        <li>On a computer or phone, sign in or create an account at {ext(CONNECT_URL, 'connect.raspberrypi.com')}.</li>
+        <li>Open <b>Settings</b> and choose <b>Create auth key</b>. Copy the key.</li>
+        <li>Paste it in the Auth Key box and press Enter. Keys work once and expire after 6 hours.</li>
+      </ol>
+      <p className="connect-warning">
+        Anyone who can sign in to your Raspberry Pi Connect account can control this Tilt Pi.
+        Sign Out removes that access. {ext(CONNECT_DOCS_URL, 'Learn more...')}
+      </p>
+    </DialogBox>
+  );
+}
+
 /**
  * Contents of the "Raspberry Pi Connect" group (64-bit images, server/src/system/connect.js): an
  * auth key box while signed out; once signed in, a green (connected) or red (not reaching
- * Connect) light, a link to connect.raspberrypi.com and Sign Out.
+ * Connect) light and Sign Out. "More information..." opens ConnectInfo.
  */
 function ConnectControls({ connect, send }) {
+  const [info, setInfo] = useState(false);
+  const more = (
+    <>
+      <Text layout="col-center"
+        value={<button type="button" className="connect-link" onClick={() => setInfo(true)}>More information...</button>} />
+      {info && createPortal(<ConnectInfo onClose={() => setInfo(false)} />, document.body)}
+    </>
+  );
   if (connect.state === 'busy') {
     return <Text label="Status" value={<><span className="ranger-light unknown" />{connect.busyText}</>} layout="col-center" />;
   }
@@ -81,6 +117,7 @@ function ConnectControls({ connect, send }) {
         {connect.error && (
           <Text value={<><span className="ranger-light fail" />{connect.error}</>} layout="col-center" />
         )}
+        {more}
       </>
     );
   }
@@ -89,8 +126,7 @@ function ConnectControls({ connect, send }) {
     <>
       <Text label="Status" layout="col-center"
         value={<><span className={'ranger-light ' + (ok ? 'ok' : 'fail')} />{ok ? 'Connected' : 'Signed in, but not connected'}</>} />
-      <Text layout="col-center"
-        value={<a className="connect-link" href="https://connect.raspberrypi.com" target="_blank" rel="noopener noreferrer">connect.raspberrypi.com</a>} />
+      {more}
       <Button label="Sign Out" onClick={() => send('connectSignOut')} />
     </>
   );

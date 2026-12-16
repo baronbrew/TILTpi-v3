@@ -191,7 +191,9 @@ differences — everything else should be identical. `legacy/flow.json` is the s
   waits up to 30 s for `rpi-connect status` to say `Signed in: yes`. rpi-connect is a systemd user
   service, so the CLI runs as the app user with `XDG_RUNTIME_DIR=/run/user/<uid>` and that user's
   session bus. Signed in: a light (green "Connected" when `Subscribed to events: yes`, red "Signed
-  in, but not connected" otherwise), a connect.raspberrypi.com link and "Sign Out"
+  in, but not connected" otherwise), a "More information..." link (also shown while signed out) that opens a Tilt Pi dialog
+  explaining Connect, how to make an auth key (link to connect.raspberrypi.com) and that anyone with
+  access to the Connect account can control the Pi (link to Raspberry Pi's Connect docs), and "Sign Out"
   (`rpi-connect signout`, then `rpi-connect off`). A failed sign-in keeps the box and
   shows a red light with rpi-connect's last message. Status is re-read every 30 s.
 

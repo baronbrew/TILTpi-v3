@@ -19,22 +19,32 @@ function Toast({ t, dismiss }) {
   );
 }
 
+/** The Tilt Pi dialog box (also used by pages for their own dialogs, e.g. "More information..."). */
+export function DialogBox({ title, children, ok = 'OK', onOk, cancel, onCancel, className = '' }) {
+  return (
+    <div className="dialog-scrim">
+      <div className={'dialog ' + className} role="dialog" aria-modal="true">
+        {title && <h2>{title}</h2>}
+        {children}
+        <div className="dialog-actions">
+          {cancel && <button type="button" onClick={onCancel}>{cancel}</button>}
+          <button type="button" onClick={onOk}>{ok}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Dialog({ t, dismiss, send }) {
   const close = (confirm) => {
     dismiss(t.id);
     if (confirm && t.dialog.command) send(t.dialog.command);
   };
   return (
-    <div className="dialog-scrim">
-      <div className="dialog" role="dialog" aria-modal="true">
-        {t.topic && <h2>{t.topic}</h2>}
-        <p>{lines(t.message)}</p>
-        <div className="dialog-actions">
-          {t.dialog.cancel && <button type="button" onClick={() => close(false)}>{t.dialog.cancel}</button>}
-          <button type="button" onClick={() => close(true)}>{t.dialog.ok || 'OK'}</button>
-        </div>
-      </div>
-    </div>
+    <DialogBox title={t.topic} ok={t.dialog.ok || 'OK'} onOk={() => close(true)}
+      cancel={t.dialog.cancel} onCancel={() => close(false)}>
+      <p>{lines(t.message)}</p>
+    </DialogBox>
   );
 }
 
